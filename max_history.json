@@ -68,5 +68,12 @@
   "source_file": "max_books_topics.json",
   "topic": "Анализ антагониста: Корпорация и её методы",
   "len": 3233
+ },
+ {
+  "date": "2026-11-28",
+  "day_parity": "even",
+  "source_file": "mysteries.json",
+  "topic": "Исчезновение Оуэна Томаса",
+  "len": 2763
  }
 ]
