@@ -82,5 +82,12 @@
   "source_file": "max_books_topics.json",
   "topic": "Анализ антагониста: Фон Кланке",
   "len": 2952
+ },
+ {
+  "date": "2026-12-01",
+  "day_parity": "odd",
+  "source_file": "max_books_topics.json",
+  "topic": "Анализ героя: Дмитрий и Алла (команда хранителей)",
+  "len": 2642
  }
 ]
