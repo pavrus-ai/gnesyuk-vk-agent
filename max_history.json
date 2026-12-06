@@ -110,5 +110,12 @@
   "source_file": "mysteries.json",
   "topic": "Флот Драй Рок",
   "len": 2447
+ },
+ {
+  "date": "2026-12-06",
+  "day_parity": "even",
+  "source_file": "mysteries.json",
+  "topic": "Тайна Пулково-2",
+  "len": 2571
  }
 ]
