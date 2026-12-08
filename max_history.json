@@ -117,5 +117,12 @@
   "source_file": "mysteries.json",
   "topic": "Тайна Пулково-2",
   "len": 2571
+ },
+ {
+  "date": "2026-12-08",
+  "day_parity": "even",
+  "source_file": "mysteries.json",
+  "topic": "Немрут-Даг",
+  "len": 2677
  }
 ]
