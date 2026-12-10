@@ -124,5 +124,12 @@
   "source_file": "mysteries.json",
   "topic": "Немрут-Даг",
   "len": 2677
+ },
+ {
+  "date": "2026-12-10",
+  "day_parity": "even",
+  "source_file": "mysteries.json",
+  "topic": "Эскадрилья 19",
+  "len": 2122
  }
 ]
