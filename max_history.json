@@ -131,5 +131,12 @@
   "source_file": "mysteries.json",
   "topic": "Эскадрилья 19",
   "len": 2122
+ },
+ {
+  "date": "2026-12-11",
+  "day_parity": "odd",
+  "source_file": "max_books_topics.json",
+  "topic": "Анализ антагониста: Сила с неограниченными возможностями",
+  "len": 3390
  }
 ]
