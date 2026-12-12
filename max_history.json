@@ -138,5 +138,12 @@
   "source_file": "max_books_topics.json",
   "topic": "Анализ антагониста: Сила с неограниченными возможностями",
   "len": 3390
+ },
+ {
+  "date": "2026-12-12",
+  "day_parity": "even",
+  "source_file": "mysteries.json",
+  "topic": "Пропавшая девятая рота",
+  "len": 3284
  }
 ]
