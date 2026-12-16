@@ -166,5 +166,12 @@
   "source_file": "mysteries.json",
   "topic": "Планетарий Фауста",
   "len": 1960
+ },
+ {
+  "date": "2026-12-16",
+  "day_parity": "even",
+  "source_file": "mysteries.json",
+  "topic": "Атлантида",
+  "len": 2667
  }
 ]
