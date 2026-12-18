@@ -173,5 +173,12 @@
   "source_file": "mysteries.json",
   "topic": "Атлантида",
   "len": 2667
+ },
+ {
+  "date": "2026-12-18",
+  "day_parity": "even",
+  "source_file": "mysteries.json",
+  "topic": "Клад тамплиеров",
+  "len": 2825
  }
 ]
