@@ -180,5 +180,12 @@
   "source_file": "mysteries.json",
   "topic": "Клад тамплиеров",
   "len": 2825
+ },
+ {
+  "date": "2026-12-19",
+  "day_parity": "odd",
+  "source_file": "max_books_topics.json",
+  "topic": "Анализ антагониста: Кок-Тенгри и идеологи возрождения",
+  "len": 3183
  }
 ]
