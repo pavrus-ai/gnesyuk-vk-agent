@@ -201,5 +201,12 @@
   "source_file": "max_books_topics.json",
   "topic": "Символика: Меч Агрикова как испытание",
   "len": 2274
+ },
+ {
+  "date": "2026-12-22",
+  "day_parity": "even",
+  "source_file": "mysteries.json",
+  "topic": "Мачу-Пикчу",
+  "len": 2102
  }
 ]
