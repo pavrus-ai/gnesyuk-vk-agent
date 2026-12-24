@@ -215,5 +215,12 @@
   "source_file": "max_books_topics.json",
   "topic": "Анализ антагониста: Идеология раскола",
   "len": 3162
+ },
+ {
+  "date": "2026-12-24",
+  "day_parity": "even",
+  "source_file": "mysteries.json",
+  "topic": "Каменные круги Сенегамбии",
+  "len": 2158
  }
 ]
