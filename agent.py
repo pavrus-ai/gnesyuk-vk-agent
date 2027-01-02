@@ -24,7 +24,7 @@ LINK_IN_TG = os.environ.get("LINK_IN_TG", "1").strip() != "0"
 
 SCHEDULE = os.environ.get("SCHEDULE", "").strip()
 TEST_IMAGE = os.environ.get("TEST_IMAGE", "").strip()
-PUBLISH_CRON = "0 3 * * *"
+PUBLISH_CRON = "0 1 * * *"
 
 VK_API = "https://api.vk.com/method/"
 VK_V = "5.131"
