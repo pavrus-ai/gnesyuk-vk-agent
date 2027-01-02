@@ -10,7 +10,7 @@ GROQ_KEY = os.environ.get("GROQ_KEY", "").strip()
 GROQ_KEY2 = os.environ.get("GROQ_KEY2", "").strip()
 OPENAI_KEY = os.environ.get("OPENAI_KEY", "").strip()
 
-# GigaChat (Исправлено!)
+# GigaChat
 GIGACHAT_CLIENT_ID = os.environ.get("GIGACHAT_CLIENT_ID1", "").strip()
 GIGACHAT_CLIENT_SECRET = os.environ.get("GIGACHAT_CLIENT_SECRET1", "").strip()
 
@@ -56,7 +56,7 @@ META_BAN = (
 def log(msg):
     print(msg, flush=True)
 
-log("Версия ℹ️ gnesyuk-vk-agent v27.6 (Economic OpenAI Low + Auto-Crop Pollinations Logo)")
+log("Версия ℹ️ gnesyuk-vk-agent v27.7 (GigaChat diagnostics + Fallbacks)")
 
 # ============================================================
 # ИИ-ТЕКСТ
@@ -106,19 +106,28 @@ def ai_text(prompt, minlen=300, rescue_min=200):
         if len(res) > len(best_res): best_res = res
         return None
 
-    # 1. GigaChat
+    # 1. GigaChat (с диагностикой ошибок и повторами)
     token = get_gigachat_token()
     if token:
-        try:
-            r = requests.post("https://gigachat.devices.sberbank.ru/api/v1/chat/completions",
-                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-                json={"model": "GigaChat:latest", "temperature": 0.9, "max_tokens": 2000, "messages": [{"role": "user", "content": prompt + RU}]},
-                timeout=90, verify=False)
-            if r.status_code == 200:
-                res = take(r.json()["choices"][0]["message"]["content"].strip(), "gigachat")
-                if res: return res
-        except Exception as e:
-            log(f"⚠️ GigaChat request error: {e}")
+        for attempt in range(2):
+            try:
+                r = requests.post("https://gigachat.devices.sberbank.ru/api/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                    json={"model": "GigaChat:latest", "temperature": 0.9, "max_tokens": 2000, 
+                          "messages": [{"role": "user", "content": prompt + RU}]},
+                    timeout=90, verify=False)
+                
+                if r.status_code == 200:
+                    res_text = r.json()["choices"][0]["message"]["content"].strip()
+                    log(f"🔎 GigaChat вернул {len(res_text)} симв. (попытка {attempt+1})")
+                    res = take(res_text, "gigachat")
+                    if res: return res
+                else:
+                    # 🔥 ТЕПЕРЬ МЫ ВИДИМ ОШИБКИ (например, 401 или 429)
+                    log(f"⚠️ GigaChat HTTP {r.status_code}: {r.text[:150]}")
+            except Exception as e:
+                log(f"⚠️ GigaChat request error: {e}")
+            time.sleep(3)
 
     # 2. Groq
     for key in (GROQ_KEY, GROQ_KEY2):
@@ -134,6 +143,7 @@ def ai_text(prompt, minlen=300, rescue_min=200):
             except Exception: pass
 
     if best_res and len(best_res) >= rescue_min:
+        log(f"🩹 Rescue: использую укороченный ответ {len(best_res)} симв.")
         return best_res
     return None
 
@@ -198,8 +208,12 @@ def build_book_post(book, day):
               f"4. Живой стиль, без слов 'инновационный', 'стоит отметить'. "
               f"5. В конце НЕ добавляй ссылки, я добавлю их сам."
               + META_BAN)
-    txt = ai_text(prompt, minlen=500, rescue_min=400)
-    return clean_txt(txt) if txt else f"РОМАН «{t.upper()}»: {a}"
+    txt = ai_text(prompt, minlen=500, rescue_min=300)
+    if txt:
+        return clean_txt(txt)
+    log("🩹 Fallback: собираю пост из аннотации книги")
+    return (f"Новый роман Павла Гнесюка «{t}» из серии «{s}».\n\n{a}\n\n"
+            f"История, которая не отпустит до последней страницы.")
 
 def build_mystery_post(mystery, day):
     topic = mystery["topic"]
@@ -212,20 +226,21 @@ def build_mystery_post(mystery, day):
               f"4. Живой, интригующий стиль, без нейрослопа. "
               f"5. В конце НЕ добавляй ссылки, я добавлю их сам."
               + META_BAN)
-    txt = ai_text(prompt, minlen=500, rescue_min=400)
-    return clean_txt(txt) if txt else f"Загадка: {topic}\n\n{mystery['facts'][0]}"
+    txt = ai_text(prompt, minlen=500, rescue_min=300)
+    if txt:
+        return clean_txt(txt)
+    facts_txt = "\n".join(f"• {f}" for f in mystery["facts"])
+    log("🩹 Fallback: собираю пост из фактов")
+    return f"Загадка: {topic}\n\n{facts_txt}\n\nИстория молчит, но камни помнят."
 
 # ============================================================
-# КАРТИНКИ v27.6: Economic OpenAI Flare (Low) + Auto-Crop Pollinations
+# КАРТИНКИ
 # ============================================================
 def check_image_quality(img_bytes):
-    """Проверяет, не слишком ли темная или серая картинка."""
     try:
         im = Image.open(io.BytesIO(img_bytes)).convert("L")
         stat = ImageStat.Stat(im)
         mean_brightness = stat.mean[0]
-        
-        # Допускаем диапазон яркости 30-230
         if mean_brightness < 30 or mean_brightness > 230:
             return False, f"Brightness {mean_brightness:.1f} (extreme)"
         return True, "OK"
@@ -233,161 +248,110 @@ def check_image_quality(img_bytes):
         return False, f"Analysis error: {e}"
 
 def download_image(scene_text, seed):
-    """
-    v27.6 ECONOMIC: OpenAI Flare (Low Quality) + Auto-Crop Pollinations Logo.
-    Цель: Минимальные затраты при максимальном качестве.
-    """
     clean_img = "".join(c for c in scene_text if c.isalnum() or c.isspace() or c in ".,-")[:220].strip()
-    
-    # Промпт для генерации
     base_prompt = f"Cinematic photography, highly detailed, 8k resolution, dramatic lighting, photorealistic. Scene: {clean_img}. No text, no watermark."
     
     img_bytes = None
-    source = "unknown" # Откуда пришла картинка
+    source = "unknown"
 
-    # --- БЛОК 1: OpenAI (Экономия денег!) ---
     if OPENAI_KEY:
         try:
             from openai import OpenAI
             client = OpenAI(api_key=OPENAI_KEY)
-            
-            models_to_try = [
-                "gpt-image-2.5-flare",          # 💰 Самая выгодная модель
-                "chatgpt-image-latest",         # 🔄 Запасной вариант
-                "gpt-image-2"                   # ⚙️ Старый стандарт
-            ]
+            models_to_try = ["gpt-image-2.5-flare", "chatgpt-image-latest", "gpt-image-2"]
             
             for model_name in models_to_try:
                 log(f"🎨 [OpenAI] Пробую экономичную модель '{model_name}' (quality=LOW)...")
                 try:
                     response = client.images.generate(
-                        model=model_name,
-                        prompt=base_prompt,
-                        n=1,
-                        size="1024x1024",
-                        quality="low"  # <-- ЭКОНОМИМ! Low вместо Medium/Standard
+                        model=model_name, prompt=base_prompt, n=1, size="1024x1024", quality="low"
                     )
-                    
                     if hasattr(response.data[0], 'url') and response.data[0].url:
                         img_url = response.data[0].url
-                        log(f"✅ OpenAI ({model_name}) вернул URL. Скачиваю...")
-                        
                         r = requests.get(img_url, timeout=60)
                         if r.status_code == 200 and len(r.content) > 10000:
                             img_bytes = r.content
                             source = "openai"
                             log(f"🏆 УСПЕХ: Картинка получена от OpenAI ({model_name})!")
                             break
-                        
                     elif hasattr(response.data[0], 'b64_json') and response.data[0].b64_json:
-                        log(f"✅ OpenAI ({model_name}) вернул Base64. Декодирую...")
                         img_bytes = base64.b64decode(response.data[0].b64_json)
                         source = "openai"
                         log(f"🏆 УСПЕХ: Картинка получена от OpenAI ({model_name}) via Base64!")
                         break
-                    
                 except Exception as e:
                     error_str = str(e).lower()
                     log(f"❌ Ошибка OpenAI ({model_name}): {str(e)[:100]}")
-                    
-                    # Если ошибка прав доступа или лимитов — прекращаем попытки с этим ключом
                     if "permission" in error_str or "rate_limit" in error_str or "quota" in error_str:
                         log("💸 Лимиты OpenAI исчерпаны или нет прав. Прекращаю попытки.")
                         break 
-
         except ImportError:
             log("⚠️ Библиотека 'openai' не найдена.")
         except Exception as e:
             log(f"🔥 Критическая ошибка инициализации OpenAI клиента: {e}")
 
-    # --- БЛОК 2: Pollinations (Бесплатный фолбэк) ---
     if not img_bytes:
         log("🔄 Переключаюсь на бесплатный фолбэк: Pollinations (Flux)...")
-        
         silhouette_boost = ", silhouette from behind, shadow figure, back view only, mysterious atmosphere, foggy background, depth of field, bokeh, professional color grading, vibrant colors"
         anti_artifacts = "face, eyes, mouth, nose, ears, hair details, cartoon, anime, painting, drawing, sketch, illustration, abstract, surreal, distorted face, extra limbs, blurry, low quality, ugly, deformed"
-        
         final_prompt = base_prompt + silhouette_boost
-        
+
         for attempt in range(2):
             current_seed = seed + attempt * 500
-            
             encoded_prompt = requests.utils.quote(final_prompt)
             encoded_negative = requests.utils.quote(anti_artifacts)
-            
             url = f"{POLLINATIONS_API}{encoded_prompt}?nologo=true&seed={current_seed}&model=flux&width=768&height=768&negative_prompt={encoded_negative}"
-            
             try:
                 r = requests.get(url, timeout=300)
-                
                 if r.status_code == 200 and len(r.content) > 10000:
-                    # Проверка яркости
                     try:
                         im_check = Image.open(io.BytesIO(r.content)).convert("L")
                         avg_brightness = sum(im_check.getdata()) / (im_check.width * im_check.height)
-                        
                         if avg_brightness < 30: 
                              log(f"⚠️ Pollinations попытка {attempt+1}: Темная картинка. Пробую другой сид...")
                              continue
                     except: pass 
-
                     img_bytes = r.content
                     source = "pollinations"
                     log(f"✅ Pollinations успешен! (Попытка {attempt+1})")
                     break
                 else:
                     log(f"⚠️ Pollinations попытка {attempt+1}: HTTP {r.status_code}")
-                    
             except Exception as e:
                 log(f"⚠️ Pollinations исключение: {e}")
-            
             time.sleep(2)
 
     if not img_bytes:
         log("❌ ВСЕ ПОПЫТКИ ГЕНЕРАЦИИ ПРОВАЛИЛИСЬ")
         return None
     
-    # --- ФИНАЛЬНАЯ ОБРАБОТКА: Удаляем лого Pollinations если источник pollinations ---
     if source == "pollinations":
         log("✂️ Обрезаю нижнюю часть картинки (удаляю логотип pollinations.ai)...")
         try:
             im_full = Image.open(io.BytesIO(img_bytes))
             w, h = im_full.size
-            # Режем 4% снизу (примерно 30 пикселей для высоты 768px)
             crop_box = (0, 0, w, int(h * 0.96)) 
             im_cropped = im_full.crop(crop_box)
-            
-            # Сохраняем обратно в байты
             buf = io.BytesIO()
             im_cropped.save(buf, format="JPEG", quality=90)
             img_bytes = buf.getvalue()
-            log("✅ Логотип успешно удален.")
         except Exception as e:
             log(f"⚠️ Не удалось обрезать картинку: {e}")
 
     return img_bytes
 
 def convert_to_jpeg(img_bytes):
-    """Улучшенная конвертация: резкость + контраст + прогрессивное сжатие."""
     if not img_bytes: return None
     try:
         im = Image.open(io.BytesIO(img_bytes)).convert("RGB")
-        
-        # 1. Масштабируем до квадрата 800x800
         im.thumbnail((800, 800), Image.Resampling.LANCZOS)
-        
-        # 2. Немного повышаем контраст и резкость
         enhancer_contrast = ImageEnhance.Contrast(im)
         im = enhancer_contrast.enhance(1.1) 
-        
         enhancer_sharpness = ImageEnhance.Sharpness(im)
         im = enhancer_sharpness.enhance(1.3) 
-        
-        # 3. Сохраняем в высоком качестве
         buf = io.BytesIO()
         im.save(buf, format="JPEG", quality=90, optimize=True, progressive=True)
         data = buf.getvalue()
-        
         log(f"🖼 Final processing: {im.size[0]}x{im.size[1]}, {len(data)//1024} KB")
         return data
     except Exception as e:
@@ -408,7 +372,7 @@ def commit_image(img_file):
         return False
 
 # ============================================================
-# ВК / TG / MAX (Стандартная логика, но ВК публикуется ВСЕГДА)
+# ВК / TG / MAX
 # ============================================================
 def vk_call(method, params=None, token=None, retries=4):
     p = dict(params or {})
@@ -453,11 +417,8 @@ def vk_post_wall(text, attachment=None):
 
 def tg_post(img_bytes, caption):
     if not TG_BOT or not TG_CHAT: return False
-    
-    # Обрезка для TG лимита
     if len(caption) > 1000:
         caption = caption[:1000] + "..."
-
     if img_bytes:
         try:
             r = requests.post(f"https://api.telegram.org/bot{TG_BOT}/sendPhoto",
@@ -468,8 +429,6 @@ def tg_post(img_bytes, caption):
                 return True
         except Exception as e:
             log(f"⚠️ TG photo error: {e}")
-    
-    # Fallback текст
     try:
         r = requests.post(f"https://api.telegram.org/bot{TG_BOT}/sendMessage",
             data={"chat_id": TG_CHAT, "text": caption}, timeout=60).json()
@@ -483,7 +442,6 @@ def tg_post(img_bytes, caption):
 def max_post(img_bytes, text):
     if not MAX_TOKEN or not MAX_CHAT: return False
     chat_val = int(MAX_CHAT) if MAX_CHAT.lstrip("-").isdigit() else MAX_CHAT
-    
     bases = ["https://platform-api2.max.ru", "https://platform-api.max.ru", "https://botapi.max.ru"]
     headers_list = [{"Authorization": f"Bearer {MAX_TOKEN}"}, {"Authorization": MAX_TOKEN}]
 
@@ -493,12 +451,10 @@ def max_post(img_bytes, text):
                 up = requests.post(f"{base}/uploads", headers=hdr, params={"type": "image", "chat_id": chat_val}, timeout=60, verify=False).json()
                 up_url = up.get("url") if isinstance(up, dict) else None
                 if not up_url: continue
-                
                 if img_bytes:
                     ru = requests.post(up_url, files={"file": ("cover.jpg", img_bytes, "image/jpeg")}, timeout=120, verify=False).json()
                 else:
                     ru = {"photos": {"0": {"token": "no_image"}}}
-                
                 tok = None
                 if isinstance(ru, dict):
                     ph = ru.get("photos") or {}
@@ -507,15 +463,11 @@ def max_post(img_bytes, text):
                             if isinstance(v, dict) and v.get("token"):
                                 tok = v["token"]; break
                     tok = tok or ru.get("token") or ru.get("file")
-                
                 if not tok: continue
-                
                 payload = {"text": text[:4000]}
                 if tok != "no_image":
                     payload["attachments"] = [{"type": "image", "payload": {"token": tok}}]
-                
                 r = requests.post(f"{base}/messages", headers=hdr, params={"chat_id": chat_val}, json=payload, timeout=60, verify=False).json()
-                
                 if isinstance(r, dict) and (r.get("success") is True or isinstance(r.get("message"), dict)):
                     log(f"✅ MAX: Post sent")
                     return True
@@ -619,7 +571,6 @@ def main():
     att = None
     ok_vk, ok_tg, ok_max = False, False, False
 
-    # --- ПУБЛИКАЦИЯ ВК (ИСПРАВЛЕНО: Публикуем всегда, даже без картинки) ---
     if "vk" in platforms:
         if img_bytes:
             green, srv = flood_probe()
@@ -627,12 +578,8 @@ def main():
                 att = finish_upload(srv, img_bytes)
             else:
                 log("⚠️ Red flood: image will go to pending")
-        
-        # Публикуем пост (с картинкой или без)
         res = vk_post_wall(caption, att)
         ok_vk = bool(res)
-        
-        # Если картинка есть, но не приложилась из-за флуда — сохраняем в pending
         if ok_vk and img_bytes and not att:
             save_pending(day, res["post_id"], caption, img_file)
 
