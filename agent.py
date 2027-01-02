@@ -10,7 +10,6 @@ GROQ_KEY = os.environ.get("GROQ_KEY", "").strip()
 GROQ_KEY2 = os.environ.get("GROQ_KEY2", "").strip()
 OPENAI_KEY = os.environ.get("OPENAI_KEY", "").strip()
 
-# GigaChat
 GIGACHAT_CLIENT_ID = os.environ.get("GIGACHAT_CLIENT_ID1", "").strip()
 GIGACHAT_CLIENT_SECRET = os.environ.get("GIGACHAT_CLIENT_SECRET1", "").strip()
 
@@ -56,7 +55,7 @@ META_BAN = (
 def log(msg):
     print(msg, flush=True)
 
-log("Версия ℹ️ gnesyuk-vk-agent v27.7 (GigaChat diagnostics + Fallbacks)")
+log("Версия ℹ️ gnesyuk-vk-agent v27.8 (GigaChat Stream + Pollinations Text Backup)")
 
 # ============================================================
 # ИИ-ТЕКСТ
@@ -93,6 +92,79 @@ def get_gigachat_token():
         log(f"⚠️ GigaChat exception: {e}")
     return None
 
+def _gigachat_stream(prompt_text, token):
+    """v27.8: стриминг-запрос. Ответ идёт частями — шлюз Сбера не успевает словить 504."""
+    try:
+        r = requests.post("https://gigachat.devices.sberbank.ru/api/v1/chat/completions",
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json", "Accept": "text/event-stream"},
+            json={"model": "GigaChat:latest", "temperature": 0.9, "max_tokens": 1500,
+                  "stream": True,
+                  "messages": [{"role": "user", "content": prompt_text}]},
+            timeout=120, verify=False, stream=True)
+        if r.status_code != 200:
+            log(f"⚠️ GigaChat stream HTTP {r.status_code}: {r.text[:120]}")
+            return None
+        parts = []
+        for line in r.iter_lines(decode_unicode=True):
+            if not line or not line.startswith("data:"):
+                continue
+            payload = line[5:].strip()
+            if payload == "[DONE]":
+                break
+            try:
+                chunk = json.loads(payload)
+                delta = chunk["choices"][0]["delta"].get("content", "")
+                if delta:
+                    parts.append(delta)
+            except Exception:
+                continue
+        text = "".join(parts).strip()
+        if text:
+            log(f"✅ GigaChat stream собрал {len(text)} симв.")
+            return text
+    except Exception as e:
+        log(f"⚠️ GigaChat stream error: {e}")
+    return None
+
+def _gigachat_plain(prompt_text, token):
+    """Обычный запрос, если стриминг не удался."""
+    try:
+        r = requests.post("https://gigachat.devices.sberbank.ru/api/v1/chat/completions",
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+            json={"model": "GigaChat:latest", "temperature": 0.9, "max_tokens": 1500,
+                  "messages": [{"role": "user", "content": prompt_text}]},
+            timeout=90, verify=False)
+        if r.status_code == 200:
+            return r.json()["choices"][0]["message"]["content"].strip()
+        log(f"⚠️ GigaChat HTTP {r.status_code}: {r.text[:120]}")
+    except Exception as e:
+        log(f"⚠️ GigaChat request error: {e}")
+    return None
+
+def ai_pollinations(prompt):
+    """v27.8: бесплатный текстовый резерв Pollinations (между GigaChat и шаблоном)."""
+    try:
+        r = requests.post("https://text.pollinations.ai/openai",
+            json={"model": "openai", "temperature": 0.9,
+                  "messages": [{"role": "user", "content": prompt + RU}]},
+            timeout=90)
+        if r.status_code == 200:
+            res = _extract(r.json())
+            if res:
+                log(f"✅ Pollinations Text (POST) вернул {len(res)} симв.")
+                return res
+    except Exception as e:
+        log(f"⚠️ Pollinations Text POST error: {e}")
+    try:
+        q = requests.utils.quote(prompt + RU)
+        r = requests.get(f"https://text.pollinations.ai/{q}", timeout=90)
+        if r.status_code == 200 and len(r.text.strip()) > 50:
+            log(f"✅ Pollinations Text (GET) вернул {len(r.text.strip())} симв.")
+            return r.text.strip()
+    except Exception as e:
+        log(f"⚠️ Pollinations Text GET error: {e}")
+    return None
+
 def ai_text(prompt, minlen=300, rescue_min=200):
     best_res = ""
     
@@ -106,27 +178,16 @@ def ai_text(prompt, minlen=300, rescue_min=200):
         if len(res) > len(best_res): best_res = res
         return None
 
-    # 1. GigaChat (с диагностикой ошибок и повторами)
+    # 1. GigaChat: стриминг + обычный запрос, 2 круга
     token = get_gigachat_token()
     if token:
         for attempt in range(2):
-            try:
-                r = requests.post("https://gigachat.devices.sberbank.ru/api/v1/chat/completions",
-                    headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-                    json={"model": "GigaChat:latest", "temperature": 0.9, "max_tokens": 2000, 
-                          "messages": [{"role": "user", "content": prompt + RU}]},
-                    timeout=90, verify=False)
-                
-                if r.status_code == 200:
-                    res_text = r.json()["choices"][0]["message"]["content"].strip()
-                    log(f"🔎 GigaChat вернул {len(res_text)} симв. (попытка {attempt+1})")
-                    res = take(res_text, "gigachat")
-                    if res: return res
-                else:
-                    # 🔥 ТЕПЕРЬ МЫ ВИДИМ ОШИБКИ (например, 401 или 429)
-                    log(f"⚠️ GigaChat HTTP {r.status_code}: {r.text[:150]}")
-            except Exception as e:
-                log(f"⚠️ GigaChat request error: {e}")
+            res_text = _gigachat_stream(prompt + RU, token)
+            if not res_text:
+                res_text = _gigachat_plain(prompt + RU, token)
+            if res_text:
+                res = take(res_text, "gigachat")
+                if res: return res
             time.sleep(3)
 
     # 2. Groq
@@ -141,6 +202,10 @@ def ai_text(prompt, minlen=300, rescue_min=200):
                     res = take(_extract(r), f"groq {model}")
                     if res: return res
             except Exception: pass
+
+    # 3. v27.8: бесплатный Pollinations Text
+    res = take(ai_pollinations(prompt), "pollinations-text")
+    if res: return res
 
     if best_res and len(best_res) >= rescue_min:
         log(f"🩹 Rescue: использую укороченный ответ {len(best_res)} симв.")
