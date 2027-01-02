@@ -24,7 +24,7 @@ LINK_IN_TG = os.environ.get("LINK_IN_TG", "1").strip() != "0"
 
 SCHEDULE = os.environ.get("SCHEDULE", "").strip()
 TEST_IMAGE = os.environ.get("TEST_IMAGE", "").strip()
-PUBLISH_CRON = "0 3 * * *" 
+PUBLISH_CRON = "0 3 * * *"
 
 VK_API = "https://api.vk.com/method/"
 VK_V = "5.131"
@@ -55,7 +55,7 @@ META_BAN = (
 def log(msg):
     print(msg, flush=True)
 
-log("Версия ℹ️ gnesyuk-vk-agent v27.8 (GigaChat Stream + Pollinations Text Backup)")
+log("Версия ℹ️ gnesyuk-vk-agent v27.10 (Длинные посты 700-850 + проход расширения + чистка инородных слов)")
 
 # ============================================================
 # ИИ-ТЕКСТ
@@ -65,22 +65,20 @@ def _extract(r):
     except (KeyError, IndexError, TypeError): return None
 
 _GIGACHAT_TOKEN, _GIGACHAT_TOKEN_EXPIRY = None, 0
+_GIGACHAT_DOWN = False  # v27.10: circuit breaker
 
 def get_gigachat_token():
     global _GIGACHAT_TOKEN, _GIGACHAT_TOKEN_EXPIRY
-    if not GIGACHAT_CLIENT_ID or not GIGACHAT_CLIENT_SECRET: 
+    if not GIGACHAT_CLIENT_ID or not GIGACHAT_CLIENT_SECRET:
         log("⚠️ GigaChat keys missing in env")
         return None
-    
-    if _GIGACHAT_TOKEN and time.time() < _GIGACHAT_TOKEN_EXPIRY: 
+    if _GIGACHAT_TOKEN and time.time() < _GIGACHAT_TOKEN_EXPIRY:
         return _GIGACHAT_TOKEN
-    
     try:
         credentials = base64.b64encode(f"{GIGACHAT_CLIENT_ID}:{GIGACHAT_CLIENT_SECRET}".encode()).decode()
         r = requests.post("https://ngw.devices.sberbank.ru:9443/api/v2/oauth",
             headers={"Authorization": f"Basic {credentials}", "RqUID": str(uuid.uuid4()), "Content-Type": "application/x-www-form-urlencoded"},
             data={"scope": "GIGACHAT_API_PERS"}, timeout=30, verify=False)
-        
         if r.status_code == 200 and "access_token" in r.json():
             _GIGACHAT_TOKEN = r.json()["access_token"]
             _GIGACHAT_TOKEN_EXPIRY = time.time() + 1700
@@ -92,17 +90,18 @@ def get_gigachat_token():
         log(f"⚠️ GigaChat exception: {e}")
     return None
 
-def _gigachat_stream(prompt_text, token):
-    """v27.8: стриминг-запрос. Ответ идёт частями — шлюз Сбера не успевает словить 504."""
+def _gigachat_stream(prompt_text, token, max_tokens=1200):
+    """v27.10: стриминг + circuit breaker при connect-timeout."""
+    global _GIGACHAT_DOWN
     try:
         r = requests.post("https://gigachat.devices.sberbank.ru/api/v1/chat/completions",
             headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json", "Accept": "text/event-stream"},
-            json={"model": "GigaChat:latest", "temperature": 0.9, "max_tokens": 1500,
+            json={"model": "GigaChat:latest", "temperature": 0.9, "max_tokens": max_tokens,
                   "stream": True,
                   "messages": [{"role": "user", "content": prompt_text}]},
-            timeout=120, verify=False, stream=True)
+            timeout=60, verify=False, stream=True)
         if r.status_code != 200:
-            log(f"⚠️ GigaChat stream HTTP {r.status_code}: {r.text[:120]}")
+            log(f"⚠️ GigaChat stream HTTP {r.status_code}: {r.text[:100]}")
             return None
         parts = []
         for line in r.iter_lines(decode_unicode=True):
@@ -122,94 +121,96 @@ def _gigachat_stream(prompt_text, token):
         if text:
             log(f"✅ GigaChat stream собрал {len(text)} симв.")
             return text
+    except requests.exceptions.ConnectTimeout:
+        _GIGACHAT_DOWN = True
+        log("🚫 GigaChat недоступен (connect timeout). Circuit breaker: пропускаю Сбер до конца запуска.")
     except Exception as e:
         log(f"⚠️ GigaChat stream error: {e}")
     return None
 
-def _gigachat_plain(prompt_text, token):
-    """Обычный запрос, если стриминг не удался."""
-    try:
-        r = requests.post("https://gigachat.devices.sberbank.ru/api/v1/chat/completions",
-            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-            json={"model": "GigaChat:latest", "temperature": 0.9, "max_tokens": 1500,
-                  "messages": [{"role": "user", "content": prompt_text}]},
-            timeout=90, verify=False)
-        if r.status_code == 200:
-            return r.json()["choices"][0]["message"]["content"].strip()
-        log(f"⚠️ GigaChat HTTP {r.status_code}: {r.text[:120]}")
-    except Exception as e:
-        log(f"⚠️ GigaChat request error: {e}")
-    return None
-
 def ai_pollinations(prompt):
-    """v27.8: бесплатный текстовый резерв Pollinations (между GigaChat и шаблоном)."""
+    """Бесплатный текстовый резерв Pollinations."""
     try:
         r = requests.post("https://text.pollinations.ai/openai",
             json={"model": "openai", "temperature": 0.9,
-                  "messages": [{"role": "user", "content": prompt + RU}]},
+                  "messages": [{"role": "user", "content": prompt}]},
             timeout=90)
         if r.status_code == 200:
             res = _extract(r.json())
+            if not res and len(r.text.strip()) > 100:
+                res = r.text.strip()
             if res:
                 log(f"✅ Pollinations Text (POST) вернул {len(res)} симв.")
                 return res
+        else:
+            log(f"⚠️ Pollinations Text POST HTTP {r.status_code}")
     except Exception as e:
         log(f"⚠️ Pollinations Text POST error: {e}")
     try:
-        q = requests.utils.quote(prompt + RU)
+        q = requests.utils.quote(prompt)
         r = requests.get(f"https://text.pollinations.ai/{q}", timeout=90)
-        if r.status_code == 200 and len(r.text.strip()) > 50:
+        if r.status_code == 200 and len(r.text.strip()) > 100:
             log(f"✅ Pollinations Text (GET) вернул {len(r.text.strip())} симв.")
             return r.text.strip()
+        else:
+            log(f"⚠️ Pollinations Text GET HTTP {r.status_code}")
     except Exception as e:
         log(f"⚠️ Pollinations Text GET error: {e}")
     return None
 
-def ai_text(prompt, minlen=300, rescue_min=200):
-    best_res = ""
-    
-    def take(res, label):
-        nonlocal best_res
-        if not res: return None
-        res = _strip_meta(res)
-        if len(res) >= minlen:
-            log(f"✅ Success: {label}, {len(res)} chars.")
-            return res
-        if len(res) > len(best_res): best_res = res
-        return None
-
-    # 1. GigaChat: стриминг + обычный запрос, 2 круга
+def _generate_raw(prompt):
+    """v27.10: единая точка входа: GigaChat -> Pollinations -> Groq."""
     token = get_gigachat_token()
-    if token:
-        for attempt in range(2):
-            res_text = _gigachat_stream(prompt + RU, token)
-            if not res_text:
-                res_text = _gigachat_plain(prompt + RU, token)
-            if res_text:
-                res = take(res_text, "gigachat")
-                if res: return res
-            time.sleep(3)
-
-    # 2. Groq
+    if token and not _GIGACHAT_DOWN:
+        res = _gigachat_stream(prompt, token)
+        if res:
+            return res
+    res = ai_pollinations(prompt)
+    if res:
+        return res
     for key in (GROQ_KEY, GROQ_KEY2):
         if not key: continue
         for model in GROQ_MODELS:
             try:
                 r = requests.post("https://api.groq.com/openai/v1/chat/completions",
                     headers={"Authorization": f"Bearer {key}"},
-                    json={"model": model, "temperature": 0.8, "messages": [{"role": "user", "content": prompt + RU}]}, timeout=60).json()
+                    json={"model": model, "temperature": 0.8, "messages": [{"role": "user", "content": prompt}]}, timeout=60).json()
                 if "error" not in r:
-                    res = take(_extract(r), f"groq {model}")
-                    if res: return res
+                    res = _extract(r)
+                    if res:
+                        log(f"✅ Groq {model} вернул {len(res)} симв.")
+                        return res
             except Exception: pass
+    return None
 
-    # 3. v27.8: бесплатный Pollinations Text
-    res = take(ai_pollinations(prompt), "pollinations-text")
-    if res: return res
+def ai_text(prompt, minlen=650, rescue_min=450):
+    """v27.10: генерация + автоматический проход расширения коротких черновиков."""
+    raw = _generate_raw(prompt + RU)
+    if not raw:
+        return None
+    clean = _strip_meta(raw)
+    if len(clean) >= minlen:
+        log(f"✅ Success: {len(clean)} chars.")
+        return clean
 
-    if best_res and len(best_res) >= rescue_min:
-        log(f"🩹 Rescue: использую укороченный ответ {len(best_res)} симв.")
-        return best_res
+    # Черновик короткий -> просим ИИ расширить его до нормы
+    log(f"⚠️ Черновик короткий ({len(clean)} симв.). Запускаю проход расширения...")
+    exp_prompt = (
+        f"Вот черновик поста на русском языке:\n---\n{clean}\n---\n"
+        f"Перепиши и РАСШИРЬ его до {minlen}-{minlen+200} символов с пробелами. "
+        f"Сохрани стиль, факты и структуру. Добавь детали, сцены, атмосферу. "
+        f"НЕ добавляй заголовки, ссылки, хэштеги и служебные пометки. "
+        f"Верни ТОЛЬКО финальный текст на русском."
+    )
+    raw2 = _generate_raw(exp_prompt + RU)
+    if raw2:
+        clean2 = _strip_meta(raw2)
+        if len(clean2) > len(clean):
+            clean = clean2
+            log(f"📈 После расширения: {len(clean)} симв.")
+
+    if len(clean) >= rescue_min:
+        return clean
     return None
 
 def _strip_meta(text):
@@ -251,7 +252,12 @@ def clean_txt(t):
     t = t.replace("**", "").replace("##", "").replace("#", "").strip()
     t = _strip_meta(t)
     t = _fix_bad_opening(t)
-    return t
+    # v27.10: убираем инородные латинские слова-артефакты (например, "einst")
+    t = re.sub(r'\b[A-Za-z]{2,}\b', '', t)
+    t = re.sub(r'[ \t]{2,}', ' ', t)
+    t = re.sub(r'\s+([.,;:!?])', r'\1', t)
+    t = re.sub(r'\n{3,}', '\n\n', t)
+    return t.strip()
 
 def safe_trim(text, limit):
     if len(text) <= limit:
@@ -262,18 +268,18 @@ def safe_trim(text, limit):
     return text[:limit].rsplit(' ', 1)[0] + "..."
 
 # ============================================================
-# ГЕНЕРАЦИЯ ПОСТОВ
+# ГЕНЕРАЦИЯ ПОСТОВ (v27.10: целевой объем 700-850)
 # ============================================================
 def build_book_post(book, day):
     t, a, s = book["title"], book["about"], book["series"]
     prompt = (f"Напиши пост-анонс для соцсетей о романе Павла Гнесюка «{t}» (серия «{s}»). "
               f"Сюжет: {a}. Требования: 1. ТОЛЬКО русский язык. "
               f"2. Первая строка — ЭМОЦИОНАЛЬНЫЙ КРЮЧОК (до 90 символов). "
-              f"3. Объем СТРОГО 550-650 символов (это критично!). "
+              f"3. Объем СТРОГО 700-850 символов (это критично!). "
               f"4. Живой стиль, без слов 'инновационный', 'стоит отметить'. "
               f"5. В конце НЕ добавляй ссылки, я добавлю их сам."
               + META_BAN)
-    txt = ai_text(prompt, minlen=500, rescue_min=300)
+    txt = ai_text(prompt, minlen=650, rescue_min=450)
     if txt:
         return clean_txt(txt)
     log("🩹 Fallback: собираю пост из аннотации книги")
@@ -283,15 +289,15 @@ def build_book_post(book, day):
 def build_mystery_post(mystery, day):
     topic = mystery["topic"]
     facts = "\n".join([f"- {f}" for f in mystery["facts"]])
-    prompt = (f"Напиши захватывающий пост на тему: {topic}. "
+    prompt = (f"Напиши захватывающий пост-историю на тему: {topic}. "
               f"Используй эти факты: {facts}. "
               f"Требования: 1. ТОЛЬКО русский язык. "
               f"2. Первая строка — ЭМОЦИОНАЛЬНЫЙ КРЮЧОК (до 90 символов). "
-              f"3. Объем СТРОГО 550-650 символов (это критично!). "
-              f"4. Живой, интригующий стиль, без нейрослопа. "
+              f"3. Объем СТРОГО 700-850 символов (это критично!). "
+              f"4. Живой, интригующий стиль, без нейрослопа. Развей сцену, добавь детали и атмосферу. "
               f"5. В конце НЕ добавляй ссылки, я добавлю их сам."
               + META_BAN)
-    txt = ai_text(prompt, minlen=500, rescue_min=300)
+    txt = ai_text(prompt, minlen=650, rescue_min=450)
     if txt:
         return clean_txt(txt)
     facts_txt = "\n".join(f"• {f}" for f in mystery["facts"])
@@ -315,7 +321,7 @@ def check_image_quality(img_bytes):
 def download_image(scene_text, seed):
     clean_img = "".join(c for c in scene_text if c.isalnum() or c.isspace() or c in ".,-")[:220].strip()
     base_prompt = f"Cinematic photography, highly detailed, 8k resolution, dramatic lighting, photorealistic. Scene: {clean_img}. No text, no watermark."
-    
+
     img_bytes = None
     source = "unknown"
 
@@ -324,7 +330,6 @@ def download_image(scene_text, seed):
             from openai import OpenAI
             client = OpenAI(api_key=OPENAI_KEY)
             models_to_try = ["gpt-image-2.5-flare", "chatgpt-image-latest", "gpt-image-2"]
-            
             for model_name in models_to_try:
                 log(f"🎨 [OpenAI] Пробую экономичную модель '{model_name}' (quality=LOW)...")
                 try:
@@ -349,7 +354,7 @@ def download_image(scene_text, seed):
                     log(f"❌ Ошибка OpenAI ({model_name}): {str(e)[:100]}")
                     if "permission" in error_str or "rate_limit" in error_str or "quota" in error_str:
                         log("💸 Лимиты OpenAI исчерпаны или нет прав. Прекращаю попытки.")
-                        break 
+                        break
         except ImportError:
             log("⚠️ Библиотека 'openai' не найдена.")
         except Exception as e:
@@ -372,10 +377,10 @@ def download_image(scene_text, seed):
                     try:
                         im_check = Image.open(io.BytesIO(r.content)).convert("L")
                         avg_brightness = sum(im_check.getdata()) / (im_check.width * im_check.height)
-                        if avg_brightness < 30: 
+                        if avg_brightness < 30:
                              log(f"⚠️ Pollinations попытка {attempt+1}: Темная картинка. Пробую другой сид...")
                              continue
-                    except: pass 
+                    except: pass
                     img_bytes = r.content
                     source = "pollinations"
                     log(f"✅ Pollinations успешен! (Попытка {attempt+1})")
@@ -389,13 +394,13 @@ def download_image(scene_text, seed):
     if not img_bytes:
         log("❌ ВСЕ ПОПЫТКИ ГЕНЕРАЦИИ ПРОВАЛИЛИСЬ")
         return None
-    
+
     if source == "pollinations":
         log("✂️ Обрезаю нижнюю часть картинки (удаляю логотип pollinations.ai)...")
         try:
             im_full = Image.open(io.BytesIO(img_bytes))
             w, h = im_full.size
-            crop_box = (0, 0, w, int(h * 0.96)) 
+            crop_box = (0, 0, w, int(h * 0.96))
             im_cropped = im_full.crop(crop_box)
             buf = io.BytesIO()
             im_cropped.save(buf, format="JPEG", quality=90)
@@ -411,9 +416,9 @@ def convert_to_jpeg(img_bytes):
         im = Image.open(io.BytesIO(img_bytes)).convert("RGB")
         im.thumbnail((800, 800), Image.Resampling.LANCZOS)
         enhancer_contrast = ImageEnhance.Contrast(im)
-        im = enhancer_contrast.enhance(1.1) 
+        im = enhancer_contrast.enhance(1.1)
         enhancer_sharpness = ImageEnhance.Sharpness(im)
-        im = enhancer_sharpness.enhance(1.3) 
+        im = enhancer_sharpness.enhance(1.3)
         buf = io.BytesIO()
         im.save(buf, format="JPEG", quality=90, optimize=True, progressive=True)
         data = buf.getvalue()
@@ -482,8 +487,8 @@ def vk_post_wall(text, attachment=None):
 
 def tg_post(img_bytes, caption):
     if not TG_BOT or not TG_CHAT: return False
-    if len(caption) > 1000:
-        caption = caption[:1000] + "..."
+    # v27.10: обрезка по границе предложения, а не посреди слова
+    caption = safe_trim(caption, 1000)
     if img_bytes:
         try:
             r = requests.post(f"https://api.telegram.org/bot{TG_BOT}/sendPhoto",
@@ -558,13 +563,13 @@ def run_tick(day):
         return
     green, srv = flood_probe()
     if not green: return
-    
+
     img_bytes = None
     if os.path.exists(pend["img_file"]):
         with open(pend["img_file"], "rb") as f: img_bytes = f.read()
     if not img_bytes:
         os.remove(PENDING); return
-    
+
     att = finish_upload(srv, img_bytes)
     if att:
         res = vk_call("wall.edit", {"owner_id": "-" + VK_GROUP_ID, "post_id": pend["post_id"], "message": pend["caption"], "attachments": att}, retries=2)
@@ -575,17 +580,17 @@ def run_tick(day):
 def main():
     day = datetime.date.today().toordinal()
     mode = "publish" if (not SCHEDULE or SCHEDULE == PUBLISH_CRON) else "tick"
-    
+
     if mode == "tick":
         run_tick(day)
         return
 
     log("📢 Mode: PUBLICATION")
-    
+
     is_mystery = random.random() < 0.7
     mystery_data, book_data = None, None
     platforms = ["vk", "tg", "max"]
-    
+
     if is_mystery and os.path.exists("mysteries.json"):
         try:
             mysteries = json.load(open("mysteries.json", encoding="utf-8"))
@@ -612,7 +617,7 @@ def main():
         tags = BOOK_TAGS
         img_prompt = post[:150]
 
-    max_post_len = 600
+    max_post_len = 820  # v27.10: было 600
     post = safe_trim(post, max_post_len)
     caption = post + link_part + "\n\n" + tags
     log(f"📝 Post length: {len(caption)} chars.")
@@ -626,7 +631,7 @@ def main():
         raw = download_image(img_prompt, day + 3000000 + (run_no % 100))
         if raw:
             img_bytes = convert_to_jpeg(raw)
-    
+
     if img_bytes and not img_file:
         os.makedirs("img", exist_ok=True)
         img_file = f"img/vk_{day}.jpg"
@@ -650,7 +655,7 @@ def main():
 
     if "tg" in platforms:
         ok_tg = tg_post(img_bytes, caption)
-        
+
     if "max" in platforms:
         ok_max = max_post(img_bytes, caption)
 
